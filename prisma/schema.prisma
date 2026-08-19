@@ -1,0 +1,544 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  CUSTOMER
+  MERCHANT
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  FROZEN
+  PENDING
+}
+
+enum TransactionType {
+  SEND
+  RECEIVE
+  DEPOSIT
+  WITHDRAWAL
+  CONVERSION
+  PAYMENT
+  FEE
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REVERSED
+}
+
+enum LedgerType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum TransactionItemType {
+  DEBIT
+  CREDIT
+}
+
+enum PaymentMethod {
+  MOBILE_MONEY
+  BANK_TRANSFER
+  CARD
+  BANK_ACCOUNT
+  PAYMENT_LINK
+  QR
+}
+
+enum NotificationType {
+  TRANSACTION
+  SECURITY
+  PROMOTION
+  SYSTEM
+}
+
+enum FraudStatus {
+  DETECTED
+  INVESTIGATING
+  RESOLVED
+  FALSE_POSITIVE
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model User {
+  id            String      @id @default(cuid())
+  email         String      @unique
+  firstName     String
+  lastName      String
+  phone         String?     @unique
+  passwordHash  String
+  avatar        String?
+  role          UserRole    @default(CUSTOMER)
+  status        UserStatus  @default(PENDING)
+  emailVerified Boolean     @default(false)
+  phoneVerified Boolean     @default(false)
+  lastLoginAt   DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  wallets           Wallet[]
+  sessions          Session[]
+  devices           Device[]
+  beneficiaries     Beneficiary[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  savingsGoals      SavingsGoal[]
+  merchantAccount   MerchantAccount?
+  fraudEvents       FraudEvent[]
+  paymentLinks      PaymentLink[]
+
+  @@index([email])
+  @@index([phone])
+  @@index([role])
+  @@index([status])
+  @@index([createdAt])
+  @@map("users")
+}
+
+model Currency {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  symbol    String
+  decimals  Int      @default(2)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  walletAccounts  WalletAccount[]
+  ledgerAccounts  LedgerAccount[]
+  transactions    Transaction[]
+  beneficiaries   Beneficiary[]
+  fees            Fee[]
+  exchangeRatesFrom ExchangeRate[] @relation("FromCurrency")
+  exchangeRatesTo   ExchangeRate[] @relation("ToCurrency")
+  conversionsFrom   CurrencyConversion[] @relation("FromCurrency")
+  conversionsTo     CurrencyConversion[] @relation("ToCurrency")
+  savingsGoals      SavingsGoal[]
+  paymentLinks      PaymentLink[]
+
+  @@index([code])
+  @@map("currencies")
+}
+
+model Wallet {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  isDefault Boolean  @default(false)
+  isFrozen  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accounts   WalletAccount[]
+  transactions Transaction[]
+
+  @@index([userId])
+  @@index([isDefault])
+  @@map("wallets")
+}
+
+model WalletAccount {
+  id              String   @id @default(cuid())
+  walletId        String
+  currencyId      String
+  balance         Decimal  @default(0) @db.Decimal(19, 4)
+  pendingBalance  Decimal  @default(0) @db.Decimal(19, 4)
+  availableBalance Decimal @default(0) @db.Decimal(19, 4)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  wallet   Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  currency Currency @relation(fields: [currencyId], references: [id])
+
+  @@unique([walletId, currencyId])
+  @@index([walletId])
+  @@index([currencyId])
+  @@map("wallet_accounts")
+}
+
+model LedgerAccount {
+  id          String     @id @default(cuid())
+  name        String
+  code        String
+  type        LedgerType
+  currencyId  String
+  description String?
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+
+  currency  Currency       @relation(fields: [currencyId], references: [id])
+  entries   LedgerEntry[]
+
+  @@index([code])
+  @@index([type])
+  @@index([currencyId])
+  @@map("ledger_accounts")
+}
+
+model LedgerEntry {
+  id              String   @id @default(cuid())
+  ledgerAccountId String
+  transactionId   String?
+  debit           Decimal  @default(0) @db.Decimal(19, 4)
+  credit          Decimal  @default(0) @db.Decimal(19, 4)
+  balance         Decimal  @db.Decimal(19, 4)
+  description     String?
+  createdAt       DateTime @default(now())
+
+  ledgerAccount LedgerAccount  @relation(fields: [ledgerAccountId], references: [id])
+  transaction   Transaction?   @relation(fields: [transactionId], references: [id])
+  transactionItems TransactionItem[]
+
+  @@index([ledgerAccountId])
+  @@index([transactionId])
+  @@index([createdAt])
+  @@map("ledger_entries")
+}
+
+model Transaction {
+  id              String            @id @default(cuid())
+  referenceId     String            @unique
+  walletId        String
+  currencyId      String
+  type            TransactionType
+  status          TransactionStatus @default(PENDING)
+  amount          Decimal           @db.Decimal(19, 4)
+  fee             Decimal           @default(0) @db.Decimal(19, 4)
+  netAmount       Decimal           @db.Decimal(19, 4)
+  description     String?
+  metadata        Json?
+  idempotencyKey  String?           @unique
+  senderId        String?
+  receiverId      String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  completedAt     DateTime?
+
+  wallet      Wallet              @relation(fields: [walletId], references: [id])
+  currency    Currency            @relation(fields: [currencyId], references: [id])
+  items       TransactionItem[]
+  conversion  CurrencyConversion?
+  payment     Payment?
+  ledgerEntries LedgerEntry[]
+  fraudEvents FraudEvent[]
+
+  @@index([walletId])
+  @@index([currencyId])
+  @@index([type])
+  @@index([status])
+  @@index([senderId])
+  @@index([receiverId])
+  @@index([referenceId])
+  @@index([idempotencyKey])
+  @@index([createdAt])
+  @@index([status, type])
+  @@map("transactions")
+}
+
+model TransactionItem {
+  id              String   @id @default(cuid())
+  transactionId   String
+  ledgerEntryId   String
+  type            TransactionItemType
+  amount          Decimal  @db.Decimal(19, 4)
+  createdAt       DateTime @default(now())
+
+  transaction Transaction  @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  ledgerEntry LedgerEntry  @relation(fields: [ledgerEntryId], references: [id])
+
+  @@index([transactionId])
+  @@index([ledgerEntryId])
+  @@map("transaction_items")
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  transactionId     String   @unique
+  method            PaymentMethod
+  provider          String?
+  providerReference String?
+  status            String
+  metadata          Json?
+  createdAt         DateTime @default(now())
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([transactionId])
+  @@index([method])
+  @@index([providerReference])
+  @@map("payments")
+}
+
+model CurrencyConversion {
+  id              String   @id @default(cuid())
+  transactionId   String   @unique
+  fromCurrencyId  String
+  toCurrencyId    String
+  fromAmount      Decimal  @db.Decimal(19, 4)
+  toAmount        Decimal  @db.Decimal(19, 4)
+  exchangeRateId  String?
+  fee             Decimal  @default(0) @db.Decimal(19, 4)
+  rate            Decimal  @db.Decimal(19, 8)
+  createdAt       DateTime @default(now())
+
+  transaction   Transaction  @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  fromCurrency  Currency     @relation("FromCurrency", fields: [fromCurrencyId], references: [id])
+  toCurrency    Currency     @relation("ToCurrency", fields: [toCurrencyId], references: [id])
+
+  @@index([transactionId])
+  @@index([fromCurrencyId])
+  @@index([toCurrencyId])
+  @@map("currency_conversions")
+}
+
+model ExchangeRate {
+  id              String   @id @default(cuid())
+  fromCurrencyId  String
+  toCurrencyId    String
+  rate            Decimal  @db.Decimal(19, 8)
+  provider        String
+  source          String?
+  fetchedAt       DateTime
+  expiresAt       DateTime?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  fromCurrency Currency @relation("FromCurrency", fields: [fromCurrencyId], references: [id])
+  toCurrency   Currency @relation("ToCurrency", fields: [toCurrencyId], references: [id])
+
+  @@unique([fromCurrencyId, toCurrencyId, provider, fetchedAt])
+  @@index([fromCurrencyId, toCurrencyId])
+  @@index([provider])
+  @@index([isActive])
+  @@index([expiresAt])
+  @@map("exchange_rates")
+}
+
+model Fee {
+  id              String    @id @default(cuid())
+  name            String
+  description     String?
+  currencyId      String
+  transactionType TransactionType
+  amount          Decimal   @db.Decimal(19, 4)
+  percentage      Decimal?  @db.Decimal(5, 4)
+  minAmount       Decimal?  @db.Decimal(19, 4)
+  maxAmount       Decimal?  @db.Decimal(19, 4)
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  currency Currency @relation(fields: [currencyId], references: [id])
+
+  @@index([currencyId])
+  @@index([transactionType])
+  @@index([isActive])
+  @@map("fees")
+}
+
+model Beneficiary {
+  id            String   @id @default(cuid())
+  userId        String
+  name          String
+  email         String?
+  phone         String?
+  walletAddress String?
+  currencyId    String?
+  isVerified    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency Currency? @relation(fields: [currencyId], references: [id])
+
+  @@index([userId])
+  @@index([phone])
+  @@index([email])
+  @@map("beneficiaries")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType
+  isRead    Boolean          @default(false)
+  metadata  Json?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([type])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model Device {
+  id           String   @id @default(cuid())
+  userId       String
+  name         String
+  type         String
+  fingerprint  String?
+  ipAddress    String?
+  lastActiveAt DateTime?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions Session[]
+
+  @@index([userId])
+  @@index([fingerprint])
+  @@index([isActive])
+  @@map("devices")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  deviceId     String?
+  token        String   @unique
+  refreshToken String   @unique
+  expiresAt    DateTime
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([token])
+  @@index([refreshToken])
+  @@index([expiresAt])
+  @@index([isActive])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  resource  String
+  resourceId String?
+  details   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([resource])
+  @@index([resourceId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model FraudEvent {
+  id            String      @id @default(cuid())
+  userId        String
+  transactionId String?
+  type          String
+  riskScore     Int
+  description   String?
+  status        FraudStatus @default(DETECTED)
+  metadata      Json?
+  createdAt     DateTime    @default(now())
+
+  user        User         @relation(fields: [userId], references: [id])
+  transaction Transaction? @relation(fields: [transactionId], references: [id])
+
+  @@index([userId])
+  @@index([transactionId])
+  @@index([status])
+  @@index([riskScore])
+  @@index([type])
+  @@index([createdAt])
+  @@map("fraud_events")
+}
+
+model MerchantAccount {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  businessName String
+  businessType String?
+  taxId        String?
+  isVerified   Boolean  @default(false)
+  dailyLimit   Decimal  @default(1000000) @db.Decimal(19, 4)
+  monthlyLimit Decimal  @default(30000000) @db.Decimal(19, 4)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isVerified])
+  @@map("merchant_accounts")
+}
+
+model SavingsGoal {
+  id            String   @id @default(cuid())
+  userId        String
+  name          String
+  currencyId    String
+  targetAmount  Decimal  @db.Decimal(19, 4)
+  currentAmount Decimal  @default(0) @db.Decimal(19, 4)
+  deadline      DateTime?
+  isCompleted   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency Currency @relation(fields: [currencyId], references: [id])
+
+  @@index([userId])
+  @@index([isCompleted])
+  @@index([deadline])
+  @@map("savings_goals")
+}
+
+model PaymentLink {
+  id            String    @id @default(cuid())
+  userId        String
+  amount        Decimal?  @db.Decimal(19, 4)
+  currencyId    String?
+  description   String?
+  recipientName String?
+  isOneTime     Boolean   @default(true)
+  maxUses       Int?
+  useCount      Int       @default(0)
+  expiresAt     DateTime?
+  isActive      Boolean   @default(true)
+  code          String    @unique
+  createdAt     DateTime  @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency Currency? @relation(fields: [currencyId], references: [id])
+
+  @@index([userId])
+  @@index([code])
+  @@index([isActive])
+  @@index([expiresAt])
+  @@map("payment_links")
+}
